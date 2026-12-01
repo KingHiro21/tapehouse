@@ -1,9 +1,13 @@
 class TuneCore {
-  /* Look-ahead in samples: a grain reaches half a window either way, it may be placed a period ahead,
-     and the formant stretch reads up to a minor third further. A shorter look-ahead than that makes a
-     grain read past the audio that has arrived, which doubles the level and clicks, so this stays
-     generous. Live mode uses shorter grains so monitoring feels immediate; renders use the full size. */
-  static grainHalf(sr, live, voice) { return Math.round(sr / (!live || voice === 'low' ? 110 : voice === 'soprano' ? 155 : 132)); }
+  /* Half a grain window. Grains land one output period apart, so the window has to be at
+     least that long or the note is carried by a single grain half the time: the level still
+     matches, but the tone turns buzzy. The size therefore follows the lowest note each voice
+     type sings (Low ~E2, Tenor ~G2, Soprano far higher). Live monitoring uses the same window
+     as a render; the few milliseconds a shorter one saved were not worth that buzz. */
+  static grainHalf(sr, live, voice) { return Math.round(sr / (voice === 'low' ? 82 : voice === 'soprano' ? 155 : 100)); }
+  /* Look-ahead in samples: a grain reaches half a window either way, may sit a period ahead,
+     and the formant stretch reads up to a minor third further. A shorter look-ahead would make
+     a grain read past the audio that has arrived, which doubles the level and clicks. */
   static latency(sr, live, voice) { return Math.ceil(TuneCore.grainHalf(sr, live, voice) * (1 + Math.pow(2, 3 / 12))) + 2; }
   constructor(sr, p) {
     this.sr = sr;
@@ -13,7 +17,7 @@ class TuneCore {
     this.dec = sr > 32000 ? 4 : 2;
     this.sr2 = sr / this.dec;
     this.mode = 'full';
-    this.maxHalf = TuneCore.grainHalf(sr, false);  // longest grain half-width: two full periods down to 110 Hz
+    this.maxHalf = TuneCore.grainHalf(sr, false);  // longest grain half-width: two full periods at the voice's low note
     this.L = TuneCore.latency(sr, false);          // look-ahead the grains need, in samples
     this.N = 16384; this.M = this.N - 1;
     this.inp = new Float32Array(this.N); this.out = new Float32Array(this.N); this.wsum = new Float32Array(this.N);
@@ -61,7 +65,7 @@ class TuneCore {
     if (oldMask !== (this.p.mask | 0) && this.target != null && !((this.p.mask >> (((this.target % 12) + 12) % 12)) & 1)) {
       this.target = null; this.held = 0;
     }
-    const live = !!this.p.live, mode = live ? 'live-' + v : 'full';
+    const live = !!this.p.live, mode = (live ? 'live-' : 'full-') + v; // the voice sets the grain size too
     if (mode !== this.mode) { // switch grain size: restart synthesis cleanly at the new look-ahead
       this.mode = mode; this.maxHalf = TuneCore.grainHalf(this.sr, live, v); this.L = TuneCore.latency(this.sr, live, v);
       this.out.fill(0); this.wsum.fill(0); this.sNext = null;

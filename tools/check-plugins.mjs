@@ -194,6 +194,40 @@ try {
       `target ${core.report().t}, A3 ${amp(220).toFixed(4)}, input ${amp(hz).toFixed(4)}`);
   }
 
+  /* The bottom of the Low voice is where grains must overlap: a window shorter than the
+     spacing between grains leaves the note carried by one grain at a time, which holds the
+     level but turns the tone buzzy (heard as a rough, "broken" deep note). A pure tone makes
+     that distortion measurable. */
+  {
+    const hz = 65.406 * Math.pow(2, 45 / 1200); // C2, 45 cents sharp
+    const core = new TuneCore(SR, { ...base, voice: 'low', mask: 0xFFF, retune: 0, humanize: 0, flex: 0 });
+    const input = new Float32Array(128), output = new Float32Array(128), heard = new Float32Array(Math.round(SR * 2.4));
+    let phase = 0;
+    for (let at = 0; at < heard.length; at += input.length) {
+      for (let i = 0; i < input.length; i++) { phase += (2 * Math.PI * hz) / SR; input[i] = 0.18 * Math.sin(phase); }
+      core.process(input, output, input.length); heard.set(output, at);
+    }
+    const W = Math.round(0.2 * SR), B = 5;
+    const fit = y => { // least squares: C2 sine, its phase drift, and a DC term
+      const G = Array.from({ length: B }, () => new Float64Array(B)), R = new Float64Array(B);
+      const basis = i => { const p = (2 * Math.PI * 65.406 * i) / SR, s = Math.sin(p), c = Math.cos(p), u = i / y.length; return [s, c, u * s, u * c, 1]; };
+      for (let i = 0; i < y.length; i++) { const b = basis(i); for (let a = 0; a < B; a++) { R[a] += b[a] * y[i]; for (let d = 0; d < B; d++) G[a][d] += b[a] * b[d]; } }
+      for (let i = 0; i < B; i++) {
+        let p = i; for (let q = i + 1; q < B; q++) if (Math.abs(G[q][i]) > Math.abs(G[p][i])) p = q;
+        [G[i], G[p]] = [G[p], G[i]]; [R[i], R[p]] = [R[p], R[i]];
+        const d = G[i][i] || 1e-12; for (let c = i; c < B; c++) G[i][c] /= d; R[i] /= d;
+        for (let q = 0; q < B; q++) if (q !== i) { const f = G[q][i]; if (!f) continue; for (let c = i; c < B; c++) G[q][c] -= f * G[i][c]; R[q] -= f * R[i]; }
+      }
+      let e = 0, ef = 0;
+      for (let i = 0; i < y.length; i++) { const b = basis(i); let v = 0; for (let a = 0; a < B; a++) v += R[a] * b[a]; e += (y[i] - v) ** 2; ef += v * v; }
+      return [e, ef];
+    };
+    let eD = 0, eF = 0;
+    for (let st = Math.round(1.2 * SR); st + W + core.L <= heard.length; st += W) { const [e, ef] = fit(heard.subarray(st + core.L, st + core.L + W)); eD += e; eF += ef; }
+    const thd = 10 * Math.log10(eD / Math.max(eF, 1e-20));
+    verify('a note at the bottom of the Low voice keeps its tone', core.report().t === 36 && thd < -28, `target ${core.report().t}, distortion ${thd.toFixed(1)} dB`);
+  }
+
   /* When breath/noise is unvoiced, it should pass through without grain artifacts. */
   {
     const core = new TuneCore(SR, { ...base, retune: 40, humanize: 0.3 });
